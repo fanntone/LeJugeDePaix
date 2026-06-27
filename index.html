@@ -3,60 +3,64 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<meta name="theme-color" content="#10241c" />
-<title>Le Juge de Paix · 公道法官</title>
+<meta name="theme-color" content="#2a0b4e" />
+<title>Judge's Fortune · 法官運勢盤</title>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <main id="app">
     <header>
-      <h1>LE&nbsp;JUGE&nbsp;DE&nbsp;PAIX</h1>
-      <p class="subtitle">古董機械賭運盤 · 按住推桿，看鋼珠落進哪些孔</p>
+      <h1>JUDGE'S&nbsp;FORTUNE</h1>
+      <p class="subtitle">投幣 · 按 SPIN · 滾珠連線贏大獎</p>
     </header>
 
     <div class="hud">
-      <div class="stat">
-        <span class="label">本局得分</span>
-        <span id="round" class="value">0</span>
+      <div class="stat coins">
+        <span class="label">💰 餘額</span>
+        <span id="credits" class="value">0</span>
       </div>
       <div class="stat">
-        <span class="label">加成</span>
-        <span id="mult" class="value">×1</span>
+        <span class="label">押注</span>
+        <span id="bet" class="value">10</span>
       </div>
       <div class="stat">
-        <span class="label">最佳</span>
-        <span id="best" class="value">0</span>
+        <span class="label">上局贏</span>
+        <span id="win" class="value win">0</span>
       </div>
     </div>
 
     <div class="board-wrap">
       <canvas id="game" width="560" height="560" aria-label="遊戲盤面"></canvas>
-      <div id="overlay" class="overlay hidden">
-        <div class="overlay-card">
-          <h2 id="overlay-title">結算</h2>
-          <p id="overlay-text"></p>
-          <button id="overlay-btn" class="btn primary">再轉一次</button>
-        </div>
-      </div>
+    </div>
+
+    <div class="controls main-row">
+      <button id="betDown" class="btn round" aria-label="降低押注">−</button>
+      <button id="spinBtn" class="btn spin">SPIN</button>
+      <button id="betUp" class="btn round" aria-label="提高押注">＋</button>
     </div>
 
     <div class="controls">
-      <button id="spinBtn" class="btn primary big">按住 &nbsp;SPIN&nbsp; 轉動</button>
-      <button id="newGame" class="btn ghost">重置</button>
-      <button id="soundBtn" class="btn ghost">🔊 音效</button>
+      <button id="autoBtn" class="btn toggle">AUTO</button>
+      <button id="turboBtn" class="btn toggle">⚡ 加速</button>
+      <button id="coinBtn" class="btn coin">投幣 +200</button>
+      <button id="soundBtn" class="btn icon">🔊</button>
     </div>
 
     <details class="help">
-      <summary>玩法 / 原理</summary>
+      <summary>玩法 / 賠付表</summary>
       <div class="help-body">
-        <p><strong>操作：</strong>按住「SPIN」鈕（或盤上的推桿、或 <kbd>空白鍵</kbd>）讓滾輪轉動、鋼珠彈跳；<strong>放開</strong>後珠子會滾進孔裡並結算。</p>
-        <p><strong>計分：</strong>方形盤有 3 顆鋼珠、7 個孔（<b>1000 / 500 / 250 / 100 / 50 / 30 / 10</b>），分數 = 落入孔的點數總和。</p>
-        <p><strong>加成區：</strong>上方橢圓有 1 顆獨立的珠與 <b style="color:#8fe6ad">＋</b> / <b style="color:#e89494">－</b> 兩孔。進 ＋ → 本局 <b>×2</b>；進 － → <b>÷2</b>。每一轉都是一場手氣的賭注！</p>
-        <p>挑戰高分：3 顆全進高分孔再吃到 ＋，最高 <b>3500</b> 分。</p>
+        <p><strong>玩法：</strong>選押注 → 按 <b>SPIN</b>（扣押注）。滾輪甩動 3 顆鋼珠落進 3×3 共 9 個孔，依結果賠付加回餘額。</p>
+        <ul>
+          <li><b>基本</b>：3 顆落入孔的點數總和</li>
+          <li><b style="color:#ffd23f">連線 ×3</b>：3 珠成一直線（橫／直／斜）</li>
+          <li><b style="color:#2ec4b6">同色 ×2</b>：3 珠落在同一顏色分類的孔</li>
+          <li><b style="color:#8fe6ad">＋ ×2</b> / <b style="color:#ff6b9d">－ ÷2</b>：上方橢圓那顆獎勵珠</li>
+        </ul>
+        <p>賠付 = 基本 × 各倍率 × 押注 ÷ 1000。<b>AUTO</b> 自動連抽、<b>⚡加速</b> 加快節奏，餘額不足請<b>投幣</b>。</p>
       </div>
     </details>
 
-    <footer>復刻自古董法國機械賭運盤「Le Juge de Paix · Déposé」</footer>
+    <footer>改編自古董法國機械賭運盤「Le Juge de Paix」</footer>
   </main>
 
   <script src="game.js"></script>
