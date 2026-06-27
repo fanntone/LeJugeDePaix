@@ -3,20 +3,20 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<meta name="theme-color" content="#1c1c1e" />
+<meta name="theme-color" content="#10241c" />
 <title>Le Juge de Paix · 公道法官</title>
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <main id="app">
     <header>
-      <h1>LE JUGE DE PAIX</h1>
-      <p class="subtitle">按住下方推桿轉動滾輪，看 3 顆鋼珠落進哪些計分孔</p>
+      <h1>LE&nbsp;JUGE&nbsp;DE&nbsp;PAIX</h1>
+      <p class="subtitle">古董機械賭運盤 · 按住推桿，看鋼珠落進哪些孔</p>
     </header>
 
     <div class="hud">
       <div class="stat">
-        <span class="label">本局</span>
+        <span class="label">本局得分</span>
         <span id="round" class="value">0</span>
       </div>
       <div class="stat">
@@ -35,29 +35,28 @@
         <div class="overlay-card">
           <h2 id="overlay-title">結算</h2>
           <p id="overlay-text"></p>
-          <button id="overlay-btn" class="btn primary">繼續</button>
+          <button id="overlay-btn" class="btn primary">再轉一次</button>
         </div>
       </div>
     </div>
 
     <div class="controls">
-      <button id="spinBtn" class="btn primary big">按住 SPIN 轉動</button>
-      <button id="newGame" class="btn">重置</button>
+      <button id="spinBtn" class="btn primary big">按住 &nbsp;SPIN&nbsp; 轉動</button>
+      <button id="newGame" class="btn ghost">重置</button>
+      <button id="soundBtn" class="btn ghost">🔊 音效</button>
     </div>
 
     <details class="help">
       <summary>玩法 / 原理</summary>
       <div class="help-body">
-        <p><strong>操作：</strong>按住推桿鈕「SPIN」（或按住盤上的推桿、或按住 <kbd>空白鍵</kbd>）讓滾輪轉動、鋼珠四處彈跳；<strong>放開</strong>後珠子會慢慢停下並落進孔裡。</p>
-        <p><strong>計分：</strong>方形盤有 3 顆鋼珠、7 個孔（<b>1000 / 500 / 250 / 100 / 50 / 30 / 10</b>）。本局得分 = 落入孔的點數總和。停在孔外的珠子不計分。</p>
-        <p><strong>加成區：</strong>上方橢圓有 1 顆獨立的珠和兩個孔。落進 <b>＋</b> → 本局 <b>×2</b>；落進 <b>－</b> → <b>÷2</b>；都沒進 → ×1。</p>
-        <p>這是一台靠手氣的古董機械「賭運」盤——多轉幾次，挑戰你的最佳分數。</p>
+        <p><strong>操作：</strong>按住「SPIN」鈕（或盤上的推桿、或 <kbd>空白鍵</kbd>）讓滾輪轉動、鋼珠彈跳；<strong>放開</strong>後珠子會滾進孔裡並結算。</p>
+        <p><strong>計分：</strong>方形盤有 3 顆鋼珠、7 個孔（<b>1000 / 500 / 250 / 100 / 50 / 30 / 10</b>），分數 = 落入孔的點數總和。</p>
+        <p><strong>加成區：</strong>上方橢圓有 1 顆獨立的珠與 <b style="color:#8fe6ad">＋</b> / <b style="color:#e89494">－</b> 兩孔。進 ＋ → 本局 <b>×2</b>；進 － → <b>÷2</b>。每一轉都是一場手氣的賭注！</p>
+        <p>挑戰高分：3 顆全進高分孔再吃到 ＋，最高 <b>3500</b> 分。</p>
       </div>
     </details>
 
-    <footer>
-      <span>復刻自古董法國機械靈巧／賭運盤「Le Juge de Paix」</span>
-    </footer>
+    <footer>復刻自古董法國機械賭運盤「Le Juge de Paix · Déposé」</footer>
   </main>
 
   <script src="game.js"></script>
