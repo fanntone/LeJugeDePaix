@@ -42,13 +42,15 @@ const OVAL_HOLES = [
 ];
 
 // ---- Combos / economy (tunable) ---------------------------------
-const LINE_MULT = 3;
-const SET_MULT = 2;
+// High-volatility payout: ordinary spins pay little, combos pay big.
+const LINE_MULT = 12;          // 3 balls in a row/col/diagonal
+const SET_MULT = 8;            // 3 balls same colour category
+const GOLD_JACKPOT = 10;       // extra x on the gold set (250/500/1000) = the jackpot
 const BETS = [10, 20, 50];
 const START_CREDITS = 200;
 const TOPUP = 200;
-const PAYOUT_DIVISOR = 1000;   // win = round(base * mult * bet / DIVISOR)
-const BIGWIN_RATIO = 8;        // win >= bet * this => big-win celebration
+const PAYOUT_DIVISOR = 3638;   // tuned by 200k-spin Monte Carlo: RTP ~95%, high variance
+const BIGWIN_RATIO = 10;       // win >= bet * this => big-win celebration
 
 // ---- Physics ----------------------------------------------------
 const FRICTION = 0.951;
@@ -226,15 +228,19 @@ function computeResult() {
   const ovalHole = ovalHoles.find((h) => h.filled);
   const ovalMult = ovalHole ? ovalHole.mult : 1;
 
-  let mult = 1;
+  let mult = 1, jackpot = false;
   const steps = [{ label: `基本 ${base}`, color: "#ffffff" }];
   if (isLine) { mult *= LINE_MULT; steps.push({ label: `連線 ×${LINE_MULT}`, color: "#ffd23f" }); }
-  if (sameSet) { mult *= SET_MULT; steps.push({ label: `同色 ×${SET_MULT}`, color: CAT_COLORS[cats[0]] }); }
+  if (sameSet) {
+    mult *= SET_MULT;
+    steps.push({ label: `同色 ×${SET_MULT}`, color: CAT_COLORS[cats[0]] });
+    if (cats[0] === 0) { mult *= GOLD_JACKPOT; jackpot = true; steps.push({ label: `★ 金牌大獎 ×${GOLD_JACKPOT} ★`, color: "#ffd23f" }); }
+  }
   if (ovalMult !== 1) steps.push({ label: ovalMult > 1 ? "＋ ×2" : "－ ÷2", color: ovalMult > 1 ? "#8fe6ad" : "#e89494" });
   mult *= ovalMult;
 
   const total = Math.max(0, Math.round(base * mult * bet() / PAYOUT_DIVISOR));
-  return { landed, base, mult, total, steps, isLine, sameSet, cat: sameSet ? cats[0] : -1 };
+  return { landed, base, mult, total, steps, isLine, sameSet, jackpot, cat: sameSet ? cats[0] : -1 };
 }
 
 function enterTally() {
@@ -262,6 +268,7 @@ function enterPayout() {
     pops.push({ x: geo.cx, y: geo.cy + geo.panSize * 0.1, text: "+" + result.total, age: -6, life: 70, color: "#ffd23f", mega: true });
     if (big) { burstCoins(); shake = Math.max(shake, 14); bigFlash = 1; Sound.chime([523, 659, 784, 1046, 1318]); }
     else Sound.chime([523, 659, 784]);
+    if (result.jackpot) { flash("★ 金牌大獎 ★"); burstCoins(); shake = Math.max(shake, 24); }
   } else { flash("再接再厲！"); Sound.blip(200, 0.18, "sine", 0.12); }
 }
 
