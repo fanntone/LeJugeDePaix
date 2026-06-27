@@ -133,6 +133,7 @@ canvas:active { cursor: grabbing; }
 .btn:hover { filter: brightness(1.15); }
 .btn:active { transform: translateY(1px); }
 .btn.primary { background: linear-gradient(#d9b25c, #b88a2e); color: #2a1d00; border-color: #e7c878; }
+.btn.big { font-size: 17px; padding: 14px 30px; touch-action: none; user-select: none; }
 .btn.hidden { display: none; }
 
 .help {

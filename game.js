@@ -1,17 +1,23 @@
 "use strict";
 
 /* ============================================================
-   Le Juge de Paix — single-player tilt-and-roll dexterity game
-   Faithful remake of the antique French "jeu d'adresse":
-   tilt the disc so loose steel balls settle into numbered holes.
+   Le Juge de Paix — single-player mechanical-roulette remake.
+
+   How the antique device works (read frame-by-frame from video):
+   - A sealed metal disc. A square pan holds 3 loose steel balls
+     and has 7 numbered scoring holes (1000/500/250/100/50/30/10).
+   - A separate oval above it holds 1 ball and two holes: "+" / "-".
+   - A spring PLUNGER at the bottom spins a roller behind the holes;
+     pressing it agitates every ball. When they settle, the balls
+     drop into holes. Score = sum of scoring holes that caught a
+     ball, modified by where the oval ball lands (+ doubles, - halves).
    ============================================================ */
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
-// ---- Hole layout (hexagon + center), positions normalised to the pan [0..1].
-// Values & arrangement read frame-by-frame from the original device.
-const HOLE_DEFS = [
+// ---- Scoring-pan holes: hexagon + centre, normalised to the pan [0..1].
+const PAN_HOLES = [
   { value: 1000, x: 0.50, y: 0.16 },
   { value: 250,  x: 0.21, y: 0.37 },
   { value: 500,  x: 0.79, y: 0.37 },
@@ -20,40 +26,50 @@ const HOLE_DEFS = [
   { value: 50,   x: 0.79, y: 0.63 },
   { value: 100,  x: 0.50, y: 0.84 },
 ];
-const BALL_COUNT = HOLE_DEFS.length; // 7 balls, 7 holes -> perfect = 1840
-const PERFECT_SCORE = HOLE_DEFS.reduce((s, h) => s + h.value, 0);
+const PAN_BALLS = 3;
+const TOP3 = 1000 + 500 + 250; // best a 3-ball spin can hit in the pan
 
-// ---- Tunable physics (in normalised pan units per step; one step = 1/60 s).
-const GRAVITY = 0.00042;     // accel applied at full tilt
-const FRICTION = 0.984;      // rolling damping per step
-const WALL_BOUNCE = 0.36;    // restitution against pan walls
-const BALL_BOUNCE = 0.45;    // restitution between balls
-const STOP_SPEED = 0.00018;  // below this, treat as resting
-const CAPTURE_SPEED = 0.010; // must be slower than this to drop into a hole
-const GRACE_STEPS = 36;      // ~0.6s after start/shake: no capture (avoids insta-drop)
+// ---- Oval bonus zone: "+" (left) doubles, "-" (right) halves the spin.
+const OVAL_HOLES = [
+  { kind: "+", x: 0.34, y: 0.55, mult: 2 },
+  { kind: "-", x: 0.60, y: 0.62, mult: 0.5 },
+];
 
-// ---- Geometry, recomputed on resize. All in canvas pixels.
+// ---- Physics (units are pan-relative; one step = 1/60 s). No gravity:
+// motion comes only from the roller agitation, then friction settles it.
+const FRICTION = 0.951;
+const WALL_BOUNCE = 0.42;
+const BALL_BOUNCE = 0.5;
+const SPIN_JITTER = 0.011;   // random kick per ball per step while spinning
+const SPIN_SWIRL = 0.018;    // tangential push (the spinning roller)
+const CAPTURE_SPEED = 0.012; // must be slower than this to drop into a hole
+const SETTLE_SPEED = 0.004;  // below this a ball counts as "stopped"
+const SETTLE_FRAMES = 22;    // consecutive stopped frames before scoring
+
+// ---- Geometry (pixels), recomputed on resize.
 const geo = {
-  cx: 0, cy: 0, R: 0,        // disc centre + radius
-  panX: 0, panY: 0, panSize: 0, // pan top-left + side length
-  wall: 0,                   // inner wall inset
-  ballR: 0, holeR: 0,
+  cx: 0, cy: 0, R: 0,
+  panX: 0, panY: 0, panSize: 0, wall: 0, ballR: 0, holeR: 0,
+  ovX: 0, ovY: 0, ovRx: 0, ovRy: 0, ovHoleR: 0,
+  plungerX: 0, plungerY: 0, plungerR: 0,
 };
 
-// ---- Game state
-let balls = [];
-let holes = [];
-let tilt = { x: 0, y: 0 };       // current gravity direction, each in [-1,1]
-let tiltTarget = { x: 0, y: 0 }; // smoothed toward this
-let score = 0;
-let seated = 0;
-let graceLeft = 0;
-let won = false;
-let best = Number(localStorage.getItem("ljp_best") || 0);
+// ---- State
+let panBalls = [];
+let ovalBall = null;
+let panHoles = [];
+let ovalHoles = [];
+let phase = "idle";          // idle | spinning | settling
+let settleCount = 0;
+let plungerPress = 0;        // 0..1 button animation
+let roundScore = 0;
+let roundMult = 1;
+let best = Number(localStorage.getItem("ljp_best2") || 0);
+let lastResult = null;       // {sum, mult, total} for display
 
 const els = {
-  score: document.getElementById("score"),
-  seated: document.getElementById("seated"),
+  round: document.getElementById("round"),
+  mult: document.getElementById("mult"),
   best: document.getElementById("best"),
   overlay: document.getElementById("overlay"),
   overlayTitle: document.getElementById("overlay-title"),
@@ -74,135 +90,173 @@ function layout() {
   geo.cx = S / 2;
   geo.cy = S / 2;
   geo.R = S / 2;
-  geo.panSize = S * 0.66;
-  geo.panX = geo.cx - geo.panSize / 2;
-  geo.panY = geo.cy - geo.panSize / 2;
-  geo.wall = geo.panSize * 0.06;
-  geo.ballR = geo.panSize * 0.066;
-  geo.holeR = geo.panSize * 0.076;
 
-  // place holes in pixel space
-  holes.forEach((h) => {
+  geo.panSize = S * 0.50;
+  geo.panX = geo.cx - geo.panSize / 2;
+  geo.panY = geo.cy - geo.panSize / 2 + S * 0.07;
+  geo.wall = geo.panSize * 0.06;
+  geo.ballR = geo.panSize * 0.072;
+  geo.holeR = geo.panSize * 0.082;
+
+  geo.ovRx = geo.panSize * 0.46;
+  geo.ovRy = S * 0.085;
+  geo.ovX = geo.cx;
+  geo.ovY = geo.panY - geo.ovRy - S * 0.045;
+  geo.ovHoleR = geo.ovRy * 0.42;
+
+  geo.plungerR = S * 0.05;
+  geo.plungerX = geo.cx;
+  geo.plungerY = geo.cy + geo.R * 0.80;
+
+  panHoles.forEach((h) => {
     h.px = geo.panX + h.x * geo.panSize;
     h.py = geo.panY + h.y * geo.panSize;
   });
+  ovalHoles.forEach((h) => {
+    h.px = geo.ovX + (h.x - 0.5) * 2 * geo.ovRx;
+    h.py = geo.ovY + (h.y - 0.5) * 2 * geo.ovRy;
+  });
 }
 
-// inner playable rectangle (where ball *centres* may travel)
-function innerBounds() {
+function panBounds() {
   const m = geo.wall + geo.ballR;
   return {
-    left: geo.panX + m,
-    right: geo.panX + geo.panSize - m,
-    top: geo.panY + m,
-    bottom: geo.panY + geo.panSize - m,
+    left: geo.panX + m, right: geo.panX + geo.panSize - m,
+    top: geo.panY + m, bottom: geo.panY + geo.panSize - m,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Setup / reset
+// Setup
 // ---------------------------------------------------------------------------
 function newGame() {
-  holes = HOLE_DEFS.map((d) => ({ ...d, filled: false }));
-  score = 0;
-  seated = 0;
-  won = false;
-  graceLeft = GRACE_STEPS;
+  panHoles = PAN_HOLES.map((d) => ({ ...d, filled: false }));
+  ovalHoles = OVAL_HOLES.map((d) => ({ ...d, filled: false }));
   layout();
 
-  // start positions: corners + sides, kept clear of hole centres.
-  const starts = [
-    [0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88],
-    [0.12, 0.50], [0.88, 0.50], [0.50, 0.30],
-  ];
-  balls = starts.slice(0, BALL_COUNT).map(([nx, ny]) => ({
-    x: geo.panX + nx * geo.panSize,
-    y: geo.panY + ny * geo.panSize,
-    vx: (Math.random() - 0.5) * 0.4,
-    vy: (Math.random() - 0.5) * 0.4,
-    captured: false,
-    sink: 0,        // 0..1 sinking animation
-    holeRef: null,
-  }));
+  const b = panBounds();
+  panBalls = [];
+  for (let i = 0; i < PAN_BALLS; i++) {
+    panBalls.push({
+      x: b.left + Math.random() * (b.right - b.left),
+      y: b.top + Math.random() * (b.bottom - b.top),
+      vx: 0, vy: 0, captured: false, hole: null, sink: 0,
+    });
+  }
+  ovalBall = { x: geo.ovX, y: geo.ovY, vx: 0, vy: 0, captured: false, hole: null, sink: 0 };
 
+  phase = "idle";
+  roundScore = 0;
+  roundMult = 1;
+  lastResult = null;
   hideOverlay();
   updateHUD();
 }
 
-function shake() {
-  if (won) return;
-  graceLeft = Math.max(graceLeft, GRACE_STEPS);
-  const S = geo.panSize;
-  balls.forEach((b) => {
-    if (b.captured) return;
+// ---------------------------------------------------------------------------
+// Spin control (the plunger)
+// ---------------------------------------------------------------------------
+function startSpin() {
+  if (phase === "spinning") return;
+  phase = "spinning";
+  settleCount = 0;
+  lastResult = null;
+  // eject everything and clear the board
+  panHoles.forEach((h) => (h.filled = false));
+  ovalHoles.forEach((h) => (h.filled = false));
+  [...panBalls, ovalBall].forEach((ball) => {
+    ball.captured = false; ball.hole = null; ball.sink = 0;
     const a = Math.random() * Math.PI * 2;
-    const mag = S * (0.012 + Math.random() * 0.01);
-    b.vx += Math.cos(a) * mag;
-    b.vy += Math.sin(a) * mag;
+    const m = geo.panSize * 0.02;
+    ball.vx += Math.cos(a) * m;
+    ball.vy += Math.sin(a) * m;
   });
+  updateHUD();
+}
+
+function endSpin() {
+  if (phase !== "spinning") return;
+  phase = "settling";
+  settleCount = 0;
 }
 
 // ---------------------------------------------------------------------------
 // Physics
 // ---------------------------------------------------------------------------
-function step() {
-  // ease tilt toward target for smooth control
-  tilt.x += (tiltTarget.x - tilt.x) * 0.18;
-  tilt.y += (tiltTarget.y - tilt.y) * 0.18;
+function agitate(ball, cx, cy) {
+  // random jitter
+  const ja = Math.random() * Math.PI * 2;
+  ball.vx += Math.cos(ja) * geo.panSize * SPIN_JITTER;
+  ball.vy += Math.sin(ja) * geo.panSize * SPIN_JITTER;
+  // tangential swirl around the zone centre (the roller dragging the balls)
+  const dx = ball.x - cx, dy = ball.y - cy;
+  const r = Math.hypot(dx, dy) || 1;
+  ball.vx += (-dy / r) * geo.panSize * SPIN_SWIRL;
+  ball.vy += (dx / r) * geo.panSize * SPIN_SWIRL;
+}
 
-  if (graceLeft > 0) graceLeft--;
-
-  const S = geo.panSize;
-  const g = GRAVITY * S;
-  const ax = tilt.x * g;
-  const ay = tilt.y * g;
-  const b = innerBounds();
-
-  for (const ball of balls) {
-    if (ball.captured) {
-      if (ball.sink < 1) ball.sink = Math.min(1, ball.sink + 0.08);
-      continue;
+function attractAndCapture(ball, holes, holeR, allowCapture) {
+  for (const h of holes) {
+    if (h.filled) continue;
+    const dx = h.px - ball.x, dy = h.py - ball.y;
+    const d = Math.hypot(dx, dy);
+    if (d < holeR * 1.7 && d > 0.0001) {
+      const pull = (1 - d / (holeR * 1.7)) * geo.panSize * 0.0008;
+      ball.vx += (dx / d) * pull;
+      ball.vy += (dy / d) * pull;
     }
-
-    ball.vx = (ball.vx + ax) * FRICTION;
-    ball.vy = (ball.vy + ay) * FRICTION;
-
-    // hole attraction (the dimple): pull a nearby ball gently toward centre,
-    // strong enough to swallow a slow ball, weak enough that a fast one escapes.
-    for (const h of holes) {
-      if (h.filled) continue;
-      const dx = h.px - ball.x;
-      const dy = h.py - ball.y;
-      const d = Math.hypot(dx, dy);
-      if (d < geo.holeR * 1.7 && d > 0.0001) {
-        const pull = (1 - d / (geo.holeR * 1.7)) * g * 0.9;
-        ball.vx += (dx / d) * pull;
-        ball.vy += (dy / d) * pull;
+    if (allowCapture && !ball.captured) {
+      const speed = Math.hypot(ball.vx, ball.vy);
+      if (speed < CAPTURE_SPEED * geo.panSize && d < holeR * 0.5) {
+        ball.captured = true; ball.hole = h; h.filled = true;
+        ball.x = h.px; ball.y = h.py; ball.vx = ball.vy = 0;
       }
     }
-
-    ball.x += ball.vx;
-    ball.y += ball.vy;
-
-    // walls
-    if (ball.x < b.left)  { ball.x = b.left;  ball.vx = -ball.vx * WALL_BOUNCE; }
-    if (ball.x > b.right) { ball.x = b.right; ball.vx = -ball.vx * WALL_BOUNCE; }
-    if (ball.y < b.top)   { ball.y = b.top;   ball.vy = -ball.vy * WALL_BOUNCE; }
-    if (ball.y > b.bottom){ ball.y = b.bottom;ball.vy = -ball.vy * WALL_BOUNCE; }
-
-    if (Math.abs(ball.vx) < STOP_SPEED * S) ball.vx = 0;
-    if (Math.abs(ball.vy) < STOP_SPEED * S) ball.vy = 0;
   }
+}
 
-  // ball-ball collisions
-  for (let i = 0; i < balls.length; i++) {
-    const a = balls[i];
+function stepBallInRect(ball, b) {
+  ball.vx *= FRICTION;
+  ball.vy *= FRICTION;
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  if (ball.x < b.left)  { ball.x = b.left;  ball.vx = -ball.vx * WALL_BOUNCE; }
+  if (ball.x > b.right) { ball.x = b.right; ball.vx = -ball.vx * WALL_BOUNCE; }
+  if (ball.y < b.top)   { ball.y = b.top;   ball.vy = -ball.vy * WALL_BOUNCE; }
+  if (ball.y > b.bottom){ ball.y = b.bottom;ball.vy = -ball.vy * WALL_BOUNCE; }
+}
+
+function stepBallInEllipse(ball) {
+  ball.vx *= FRICTION;
+  ball.vy *= FRICTION;
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  // keep ball centre inside the (shrunk) ellipse; reflect on the boundary
+  const rx = geo.ovRx - geo.ovHoleR, ry = geo.ovRy - geo.ovHoleR;
+  const dx = (ball.x - geo.ovX) / rx, dy = (ball.y - geo.ovY) / ry;
+  const dd = dx * dx + dy * dy;
+  if (dd > 1) {
+    const k = 1 / Math.sqrt(dd);
+    ball.x = geo.ovX + dx * k * rx;
+    ball.y = geo.ovY + dy * k * ry;
+    // reflect velocity about the ellipse normal (approx via gradient)
+    const nx = dx / rx, ny = dy / ry;
+    const nl = Math.hypot(nx, ny) || 1;
+    const ux = nx / nl, uy = ny / nl;
+    const vn = ball.vx * ux + ball.vy * uy;
+    ball.vx -= (1 + WALL_BOUNCE) * vn * ux;
+    ball.vy -= (1 + WALL_BOUNCE) * vn * uy;
+  }
+}
+
+function ballCollisions() {
+  for (let i = 0; i < panBalls.length; i++) {
+    const a = panBalls[i];
     if (a.captured) continue;
-    for (let j = i + 1; j < balls.length; j++) {
-      const c = balls[j];
+    for (let j = i + 1; j < panBalls.length; j++) {
+      const c = panBalls[j];
       if (c.captured) continue;
-      const dx = c.x - a.x;
-      const dy = c.y - a.y;
+      const dx = c.x - a.x, dy = c.y - a.y;
       const dist = Math.hypot(dx, dy);
       const min = geo.ballR * 2;
       if (dist > 0 && dist < min) {
@@ -210,57 +264,69 @@ function step() {
         const overlap = (min - dist) / 2;
         a.x -= nx * overlap; a.y -= ny * overlap;
         c.x += nx * overlap; c.y += ny * overlap;
-        // exchange the velocity components along the collision normal (equal mass)
         const av = a.vx * nx + a.vy * ny;
         const cv = c.vx * nx + c.vy * ny;
-        const transfer = (cv - av) * BALL_BOUNCE;
-        a.vx += nx * transfer; a.vy += ny * transfer;
-        c.vx -= nx * transfer; c.vy -= ny * transfer;
-      }
-    }
-  }
-
-  // capture check
-  if (graceLeft === 0) {
-    for (const ball of balls) {
-      if (ball.captured) continue;
-      const speed = Math.hypot(ball.vx, ball.vy);
-      if (speed > CAPTURE_SPEED * S) continue;
-      for (const h of holes) {
-        if (h.filled) continue;
-        const d = Math.hypot(h.px - ball.x, h.py - ball.y);
-        if (d < geo.holeR * 0.55) {
-          captureBall(ball, h);
-          break;
-        }
+        const t = (cv - av) * BALL_BOUNCE;
+        a.vx += nx * t; a.vy += ny * t;
+        c.vx -= nx * t; c.vy -= ny * t;
       }
     }
   }
 }
 
-function captureBall(ball, hole) {
-  ball.captured = true;
-  ball.holeRef = hole;
-  ball.vx = ball.vy = 0;
-  ball.x = hole.px;
-  ball.y = hole.py;
-  hole.filled = true;
-  score += hole.value;
-  seated++;
-  updateHUD();
-  if (seated >= BALL_COUNT) finish();
+function step() {
+  const spinning = phase === "spinning";
+  const settling = phase === "settling";
+  if (spinning) plungerPress = Math.min(1, plungerPress + 0.2);
+  else plungerPress = Math.max(0, plungerPress - 0.15);
+
+  const b = panBounds();
+
+  for (const ball of panBalls) {
+    if (ball.captured) { ball.sink = Math.min(1, ball.sink + 0.1); continue; }
+    if (spinning) agitate(ball, geo.cx, geo.panY + geo.panSize / 2);
+    stepBallInRect(ball, b);
+    attractAndCapture(ball, panHoles, geo.holeR, settling);
+  }
+  ballCollisions();
+
+  if (ovalBall.captured) {
+    ovalBall.sink = Math.min(1, ovalBall.sink + 0.1);
+  } else {
+    if (spinning) agitate(ovalBall, geo.ovX, geo.ovY);
+    stepBallInEllipse(ovalBall);
+    attractAndCapture(ovalBall, ovalHoles, geo.ovHoleR, settling);
+  }
+
+  if (settling) {
+    const all = [...panBalls, ovalBall];
+    const moving = all.some((bl) => !bl.captured &&
+      Math.hypot(bl.vx, bl.vy) > SETTLE_SPEED * geo.panSize);
+    if (moving) settleCount = 0;
+    else if (++settleCount >= SETTLE_FRAMES) finishSpin();
+  }
 }
 
-function finish() {
-  won = true;
-  if (score > best) {
-    best = score;
-    localStorage.setItem("ljp_best", String(best));
-  }
+function finishSpin() {
+  phase = "idle";
+  const sum = panHoles.reduce((s, h) => s + (h.filled ? h.value : 0), 0);
+  const oHole = ovalHoles.find((h) => h.filled);
+  const mult = oHole ? oHole.mult : 1;
+  const total = Math.round(sum * mult);
+
+  roundScore = total;
+  roundMult = mult;
+  lastResult = { sum, mult, total, oval: oHole ? oHole.kind : "·" };
+  if (total > best) { best = total; localStorage.setItem("ljp_best2", String(best)); }
   updateHUD();
-  const perfect = score === PERFECT_SCORE;
-  els.overlayTitle.textContent = perfect ? `完美！${PERFECT_SCORE} 滿分` : "全部入孔！";
-  els.overlayText.textContent = `本局得分 ${score}　最佳 ${best}`;
+
+  let title = "結算";
+  if (sum >= TOP3 && mult >= 2) title = "頭獎！全進高分孔 ×2";
+  else if (panHoles.find((h) => h.value === 1000 && h.filled)) title = "命中 1000！";
+  else if (sum === 0) title = "槓龜，再轉一次";
+  els.overlayTitle.textContent = title;
+  els.overlayText.innerHTML =
+    `計分孔合計 <b>${sum}</b> × 加成 <b>${mult === 0.5 ? "÷2 (−)" : mult === 2 ? "×2 (+)" : "×1"}</b> = <b>${total}</b><br>最佳 ${best}`;
   els.overlay.classList.remove("hidden");
 }
 
@@ -272,40 +338,28 @@ function render() {
   ctx.clearRect(0, 0, S, S);
   drawDisc(S);
   drawJudge();
-  drawOvalTray();
+  drawOval();
   drawPan();
-  drawHoles();
+  drawPanHoles();
   drawBalls();
-  drawTiltIndicator();
+  drawPlunger();
 }
 
 function drawDisc(S) {
-  // metallic silver disc
   const g = ctx.createRadialGradient(geo.cx, geo.cy * 0.7, S * 0.05, geo.cx, geo.cy, geo.R);
-  g.addColorStop(0, "#e8e6df");
-  g.addColorStop(0.45, "#b9b4a6");
-  g.addColorStop(0.8, "#86806f");
-  g.addColorStop(1, "#5a5446");
+  g.addColorStop(0, "#e8e6df"); g.addColorStop(0.45, "#b9b4a6");
+  g.addColorStop(0.8, "#86806f"); g.addColorStop(1, "#5a5446");
   ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(geo.cx, geo.cy, geo.R - 1, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R - 1, 0, Math.PI * 2); ctx.fill();
 
-  // rim highlight
   ctx.lineWidth = Math.max(2, S * 0.018);
   ctx.strokeStyle = "rgba(255,255,255,0.35)";
-  ctx.beginPath();
-  ctx.arc(geo.cx, geo.cy, geo.R - geo.R * 0.04, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = "rgba(0,0,0,0.35)";
-  ctx.lineWidth = Math.max(1, S * 0.006);
-  ctx.beginPath();
-  ctx.arc(geo.cx, geo.cy, geo.R - geo.R * 0.07, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R - geo.R * 0.04, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = "rgba(0,0,0,0.35)"; ctx.lineWidth = Math.max(1, S * 0.006);
+  ctx.beginPath(); ctx.arc(geo.cx, geo.cy, geo.R - geo.R * 0.07, 0, Math.PI * 2); ctx.stroke();
 
-  // curved title along the top rim
-  drawArcText("LE JUGE DE PAIX", geo.R - geo.R * 0.115, -Math.PI / 2, S * 0.045);
-  drawArcText("DÉPOSÉ", geo.R - geo.R * 0.11, Math.PI / 2, S * 0.03, true);
+  drawArcText("LE JUGE DE PAIX", geo.R - geo.R * 0.115, -Math.PI / 2, S * 0.042);
+  drawArcText("DÉPOSÉ", geo.R - geo.R * 0.10, Math.PI / 2, S * 0.028, true);
 }
 
 function drawArcText(text, radius, centerAngle, fontSize, flip = false) {
@@ -313,9 +367,8 @@ function drawArcText(text, radius, centerAngle, fontSize, flip = false) {
   ctx.translate(geo.cx, geo.cy);
   ctx.fillStyle = "rgba(40,34,22,0.55)";
   ctx.font = `700 ${fontSize}px "Times New Roman", serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  const per = fontSize * 0.95 / radius; // angular spacing
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const per = fontSize * 0.95 / radius;
   const total = (text.length - 1) * per;
   for (let i = 0; i < text.length; i++) {
     const a = centerAngle - total / 2 + i * per;
@@ -330,165 +383,111 @@ function drawArcText(text, radius, centerAngle, fontSize, flip = false) {
 }
 
 function drawJudge() {
-  // faint embossed figure to the left of the pan (decorative homage)
   const S = canvas.clientWidth;
   ctx.save();
-  ctx.globalAlpha = 0.22;
-  ctx.translate(geo.cx - geo.panSize * 0.62, geo.cy);
-  ctx.fillStyle = "#4a4436";
-  ctx.strokeStyle = "rgba(255,255,255,0.25)";
-  ctx.lineWidth = 1.5;
+  ctx.globalAlpha = 0.18;
+  ctx.translate(geo.cx - geo.panSize * 0.66, geo.cy - S * 0.02);
+  ctx.fillStyle = "#4a4436"; ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.lineWidth = 1.5;
   const u = S * 0.012;
-  // body
   ctx.beginPath();
   ctx.moveTo(-3 * u, -2 * u);
   ctx.quadraticCurveTo(-5 * u, 6 * u, -3 * u, 9 * u);
   ctx.lineTo(3 * u, 9 * u);
   ctx.quadraticCurveTo(5 * u, 6 * u, 3 * u, -2 * u);
-  ctx.closePath();
-  ctx.fill(); ctx.stroke();
-  // head
-  ctx.beginPath();
-  ctx.arc(0, -4 * u, 2.4 * u, 0, Math.PI * 2);
-  ctx.fill(); ctx.stroke();
-  // hat
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, -4 * u, 2.4 * u, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   ctx.fillRect(-2.6 * u, -8 * u, 5.2 * u, 2.4 * u);
   ctx.restore();
 }
 
-function drawOvalTray() {
-  // decorative oval reservoir at the top with two pits and a "+"
-  const w = geo.panSize * 0.5;
-  const h = geo.panSize * 0.26;
-  const ox = geo.cx + geo.panSize * 0.06;
-  const oy = geo.panY - h * 0.78;
+function drawOval() {
   ctx.save();
-  ctx.translate(ox, oy);
-  const g = ctx.createRadialGradient(0, -h * 0.2, 2, 0, 0, w / 2);
-  g.addColorStop(0, "#6f695b");
-  g.addColorStop(1, "#9d9788");
+  const g = ctx.createRadialGradient(geo.ovX, geo.ovY - geo.ovRy * 0.3, 2, geo.ovX, geo.ovY, geo.ovRx);
+  g.addColorStop(0, "#6f695b"); g.addColorStop(1, "#9d9788");
   ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "rgba(0,0,0,0.3)";
-  ctx.stroke();
-  // two pits
-  ctx.fillStyle = "rgba(20,18,14,0.75)";
-  for (const px of [-w * 0.14, w * 0.12]) {
-    ctx.beginPath();
-    ctx.arc(px, h * 0.05, h * 0.14, 0, Math.PI * 2);
-    ctx.fill();
+  ctx.beginPath(); ctx.ellipse(geo.ovX, geo.ovY, geo.ovRx, geo.ovRy, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = "rgba(0,0,0,0.35)"; ctx.stroke();
+
+  for (const h of ovalHoles) {
+    const hg = ctx.createRadialGradient(h.px, h.py - geo.ovHoleR * 0.3, 1, h.px, h.py, geo.ovHoleR);
+    hg.addColorStop(0, "#2c2823"); hg.addColorStop(1, "#0c0b09");
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.arc(h.px, h.py, geo.ovHoleR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#3a2e1a";
+    ctx.font = `700 ${geo.ovHoleR * 1.5}px "Times New Roman", serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(h.kind, h.px - geo.ovHoleR * 1.5, h.py + geo.ovHoleR * 0.1);
   }
-  // plus
-  ctx.strokeStyle = "rgba(30,26,18,0.7)";
-  ctx.lineWidth = 2;
-  const px = -w * 0.3, py = h * 0.12, s = h * 0.1;
-  ctx.beginPath();
-  ctx.moveTo(px - s, py); ctx.lineTo(px + s, py);
-  ctx.moveTo(px, py - s); ctx.lineTo(px, py + s);
-  ctx.stroke();
   ctx.restore();
 }
 
 function drawPan() {
   const r = geo.panSize * 0.1;
-  // recessed pan: dark inner with bright rim
   roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r);
   const g = ctx.createLinearGradient(geo.panX, geo.panY, geo.panX, geo.panY + geo.panSize);
-  g.addColorStop(0, "#7d7768");
-  g.addColorStop(0.5, "#9b9484");
-  g.addColorStop(1, "#aaa392");
-  ctx.fillStyle = g;
-  ctx.fill();
+  g.addColorStop(0, "#7d7768"); g.addColorStop(0.5, "#9b9484"); g.addColorStop(1, "#aaa392");
+  ctx.fillStyle = g; ctx.fill();
 
-  // inner shadow to look recessed
   ctx.save();
-  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r);
-  ctx.clip();
-  ctx.lineWidth = geo.wall;
-  ctx.strokeStyle = "rgba(0,0,0,0.45)";
-  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r);
-  ctx.stroke();
+  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r); ctx.clip();
+  ctx.lineWidth = geo.wall; ctx.strokeStyle = "rgba(0,0,0,0.45)";
+  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r); ctx.stroke();
   ctx.restore();
 
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "rgba(255,255,255,0.4)";
-  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r);
-  ctx.stroke();
+  ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255,0.4)";
+  roundRect(geo.panX, geo.panY, geo.panSize, geo.panSize, r); ctx.stroke();
 }
 
-function drawHoles() {
-  for (const h of holes) {
-    // hole well
+function drawPanHoles() {
+  for (const h of panHoles) {
     const g = ctx.createRadialGradient(h.px, h.py - geo.holeR * 0.3, 1, h.px, h.py, geo.holeR);
-    g.addColorStop(0, "#2c2823");
-    g.addColorStop(1, "#0c0b09");
+    g.addColorStop(0, "#2c2823"); g.addColorStop(1, "#0c0b09");
     ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(h.px, h.py, geo.holeR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = "rgba(255,255,255,0.18)";
-    ctx.stroke();
+    ctx.beginPath(); ctx.arc(h.px, h.py, geo.holeR, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(255,255,255,0.18)"; ctx.stroke();
 
-    // value label (reddish numerals, like the original)
     ctx.fillStyle = h.filled ? "rgba(140,29,29,0.5)" : "#8c1d1d";
-    ctx.font = `700 ${geo.panSize * 0.052}px "Times New Roman", serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const lx = h.px + (h.x < 0.4 ? -geo.holeR * 1.3 : h.x > 0.6 ? geo.holeR * 1.3 : 0);
-    const ly = h.py + (h.x > 0.4 && h.x < 0.6 ? geo.holeR * 1.5 : 0);
+    ctx.font = `700 ${geo.panSize * 0.055}px "Times New Roman", serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const lx = h.px + (h.x < 0.4 ? -geo.holeR * 1.35 : h.x > 0.6 ? geo.holeR * 1.35 : 0);
+    const ly = h.py + (h.x > 0.4 && h.x < 0.6 ? geo.holeR * 1.55 : 0);
     ctx.fillText(String(h.value), lx, ly);
   }
 }
 
 function drawBalls() {
-  for (const ball of balls) {
-    let r = geo.ballR;
-    if (ball.captured) r = geo.ballR * (1 - 0.35 * ball.sink);
-    // shadow
-    ctx.beginPath();
-    ctx.fillStyle = "rgba(0,0,0,0.35)";
-    ctx.ellipse(ball.x + r * 0.18, ball.y + r * 0.28, r * 0.95, r * 0.7, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // steel sphere
-    const g = ctx.createRadialGradient(
-      ball.x - r * 0.35, ball.y - r * 0.4, r * 0.1,
-      ball.x, ball.y, r
-    );
-    g.addColorStop(0, "#ffffff");
-    g.addColorStop(0.25, "#d7dade");
-    g.addColorStop(0.7, "#7e848b");
-    g.addColorStop(1, "#3a3e44");
+  for (const ball of [...panBalls, ovalBall]) {
+    const baseR = ball === ovalBall ? geo.ovHoleR * 0.92 : geo.ballR;
+    let r = baseR;
+    if (ball.captured) r = baseR * (1 - 0.3 * ball.sink);
+    ctx.beginPath(); ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.ellipse(ball.x + r * 0.18, ball.y + r * 0.28, r * 0.95, r * 0.7, 0, 0, Math.PI * 2); ctx.fill();
+    const g = ctx.createRadialGradient(ball.x - r * 0.35, ball.y - r * 0.4, r * 0.1, ball.x, ball.y, r);
+    g.addColorStop(0, "#ffffff"); g.addColorStop(0.25, "#d7dade");
+    g.addColorStop(0.7, "#7e848b"); g.addColorStop(1, "#3a3e44");
     ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(ball.x, ball.y, r, 0, Math.PI * 2);
-    ctx.fill();
-    // glint
+    ctx.beginPath(); ctx.arc(ball.x, ball.y, r, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.beginPath();
-    ctx.arc(ball.x - r * 0.32, ball.y - r * 0.38, r * 0.18, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(ball.x - r * 0.32, ball.y - r * 0.38, r * 0.18, 0, Math.PI * 2); ctx.fill();
   }
 }
 
-function drawTiltIndicator() {
-  if (Math.abs(tilt.x) < 0.02 && Math.abs(tilt.y) < 0.02) return;
-  const S = canvas.clientWidth;
-  const len = geo.R * 0.12;
-  const x = geo.cx, y = geo.cy;
-  ctx.save();
-  ctx.globalAlpha = 0.5;
-  ctx.strokeStyle = "#c9a24b";
-  ctx.lineWidth = Math.max(2, S * 0.01);
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x + tilt.x * len, y + tilt.y * len);
-  ctx.stroke();
-  ctx.restore();
+function drawPlunger() {
+  const press = plungerPress * geo.plungerR * 0.5;
+  const x = geo.plungerX, y = geo.plungerY + press;
+  // base seat
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath(); ctx.ellipse(x, geo.plungerY, geo.plungerR * 1.2, geo.plungerR * 0.7, 0, 0, Math.PI * 2); ctx.fill();
+  // button
+  const g = ctx.createRadialGradient(x - geo.plungerR * 0.3, y - geo.plungerR * 0.3, 2, x, y, geo.plungerR);
+  g.addColorStop(0, "#f3f1ea"); g.addColorStop(0.6, "#b8b2a3"); g.addColorStop(1, "#736d5e");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, geo.plungerR, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(0,0,0,0.3)"; ctx.stroke();
+  ctx.fillStyle = "rgba(60,50,30,0.7)";
+  ctx.font = `700 ${geo.plungerR * 0.55}px "Segoe UI", sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("SPIN", x, y);
 }
 
 function roundRect(x, y, w, h, r) {
@@ -502,121 +501,68 @@ function roundRect(x, y, w, h, r) {
 }
 
 // ---------------------------------------------------------------------------
-// HUD / overlay
+// HUD
 // ---------------------------------------------------------------------------
 function updateHUD() {
-  els.score.textContent = String(score);
-  els.seated.textContent = `${seated} / ${BALL_COUNT}`;
+  els.round.textContent = phase === "spinning" ? "…" : String(roundScore);
+  els.mult.textContent = roundMult === 0.5 ? "÷2" : roundMult === 2 ? "×2" : "×1";
   els.best.textContent = String(best);
 }
 function hideOverlay() { els.overlay.classList.add("hidden"); }
 
 // ---------------------------------------------------------------------------
-// Input
+// Input: hold the plunger (mouse / touch / Space) to spin, release to settle.
 // ---------------------------------------------------------------------------
-const keys = new Set();
-const KEY_MAP = {
-  ArrowLeft: "L", a: "L", A: "L",
-  ArrowRight: "R", d: "R", D: "R",
-  ArrowUp: "U", w: "U", W: "U",
-  ArrowDown: "D", s: "D", S: "D",
-};
-function applyKeys() {
-  let tx = 0, ty = 0;
-  if (keys.has("L")) tx -= 1;
-  if (keys.has("R")) tx += 1;
-  if (keys.has("U")) ty -= 1;
-  if (keys.has("D")) ty += 1;
-  if (!pointerActive && !tiltActive) { tiltTarget.x = tx; tiltTarget.y = ty; }
+function pressDown(e) {
+  if (e) e.preventDefault();
+  hideOverlay();
+  startSpin();
 }
+function pressUp(e) {
+  if (e) e.preventDefault();
+  endSpin();
+}
+
+const spinBtn = document.getElementById("spinBtn");
+spinBtn.addEventListener("pointerdown", (e) => { spinBtn.setPointerCapture(e.pointerId); pressDown(e); });
+spinBtn.addEventListener("pointerup", pressUp);
+spinBtn.addEventListener("pointercancel", pressUp);
+spinBtn.addEventListener("pointerleave", (e) => { if (phase === "spinning") pressUp(e); });
+
+// clicking the plunger on the board works too
+canvas.addEventListener("pointerdown", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (Math.hypot(x - geo.plungerX, y - geo.plungerY) < geo.plungerR * 1.6) {
+    canvas.setPointerCapture(e.pointerId);
+    canvas._spinning = true;
+    pressDown(e);
+  }
+});
+canvas.addEventListener("pointerup", (e) => { if (canvas._spinning) { canvas._spinning = false; pressUp(e); } });
+canvas.addEventListener("pointercancel", (e) => { if (canvas._spinning) { canvas._spinning = false; pressUp(e); } });
+
 window.addEventListener("keydown", (e) => {
-  const k = KEY_MAP[e.key];
-  if (!k) return;
-  e.preventDefault();
-  keys.add(k);
-  applyKeys();
+  if (e.code === "Space" && !e.repeat) { e.preventDefault(); pressDown(); }
 });
 window.addEventListener("keyup", (e) => {
-  const k = KEY_MAP[e.key];
-  if (!k) return;
-  keys.delete(k);
-  applyKeys();
+  if (e.code === "Space") { e.preventDefault(); pressUp(); }
 });
 
-// pointer drag on the board -> tilt toward drag direction from centre
-let pointerActive = false;
-function pointerTilt(e) {
-  const rect = canvas.getBoundingClientRect();
-  const px = (e.clientX - rect.left) - geo.cx;
-  const py = (e.clientY - rect.top) - geo.cy;
-  const max = geo.R * 0.55;
-  tiltTarget.x = Math.max(-1, Math.min(1, px / max));
-  tiltTarget.y = Math.max(-1, Math.min(1, py / max));
-}
-canvas.addEventListener("pointerdown", (e) => {
-  if (tiltActive) return;
-  pointerActive = true;
-  canvas.setPointerCapture(e.pointerId);
-  pointerTilt(e);
-});
-canvas.addEventListener("pointermove", (e) => { if (pointerActive) pointerTilt(e); });
-function endPointer() {
-  if (!pointerActive) return;
-  pointerActive = false;
-  if (keys.size === 0) { tiltTarget.x = 0; tiltTarget.y = 0; }
-}
-canvas.addEventListener("pointerup", endPointer);
-canvas.addEventListener("pointercancel", endPointer);
-
-// device orientation (mobile) -> real tilt
-let tiltActive = false;
-let tiltZero = null;
-function onOrient(e) {
-  if (e.beta === null || e.gamma === null) return;
-  if (!tiltZero) tiltZero = { beta: e.beta, gamma: e.gamma };
-  const span = 22; // degrees for full tilt
-  tiltTarget.x = Math.max(-1, Math.min(1, (e.gamma - tiltZero.gamma) / span));
-  tiltTarget.y = Math.max(-1, Math.min(1, (e.beta - tiltZero.beta) / span));
-}
-const enableBtn = document.getElementById("enableTilt");
-const supportsOrient = typeof DeviceOrientationEvent !== "undefined" &&
-  ("ontouchstart" in window || navigator.maxTouchPoints > 0);
-if (supportsOrient) enableBtn.classList.remove("hidden");
-enableBtn.addEventListener("click", async () => {
-  try {
-    if (typeof DeviceOrientationEvent.requestPermission === "function") {
-      const res = await DeviceOrientationEvent.requestPermission();
-      if (res !== "granted") return;
-    }
-    tiltZero = null;
-    tiltActive = true;
-    window.addEventListener("deviceorientation", onOrient);
-    enableBtn.textContent = "傾斜已啟用 ✓";
-    enableBtn.disabled = true;
-  } catch (_) { /* ignore */ }
-});
-
-// buttons
 document.getElementById("newGame").addEventListener("click", newGame);
-document.getElementById("shake").addEventListener("click", shake);
-document.getElementById("overlay-btn").addEventListener("click", newGame);
-
-window.addEventListener("resize", () => layout());
+document.getElementById("overlay-btn").addEventListener("click", hideOverlay);
+window.addEventListener("resize", layout);
 
 // ---------------------------------------------------------------------------
 // Main loop (fixed timestep)
 // ---------------------------------------------------------------------------
-let acc = 0;
-let last = performance.now();
+let acc = 0, last = performance.now();
 const STEP_MS = 1000 / 60;
 function loop(now) {
-  acc += now - last;
-  last = now;
-  if (acc > 250) acc = 250; // avoid spiral after tab switch
-  while (acc >= STEP_MS) {
-    if (!won) step();
-    acc -= STEP_MS;
-  }
+  acc += now - last; last = now;
+  if (acc > 250) acc = 250;
+  while (acc >= STEP_MS) { step(); acc -= STEP_MS; }
+  if (phase === "spinning") updateHUD();
   render();
   requestAnimationFrame(loop);
 }
